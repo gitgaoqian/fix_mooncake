@@ -17,18 +17,58 @@ bool memfabric_use_fabric_mem(const std::string& protocol) {
            memfabric_get_protocol(true) == "device_sdma";
 }
 
+namespace {
+
+int32_t memfabric_default_device_id() {
+    const char* env = std::getenv("MC_MEMFABRIC_DEVICE_ID");
+    if (!env || !*env) env = std::getenv("ASCEND_RT_VISIBLE_DEVICES");
+    if (!env || !*env) return 0;
+    std::string value(env);
+    const auto comma = value.find(',');
+    if (comma != std::string::npos) value = value.substr(0, comma);
+    try {
+        return std::stoi(value);
+    } catch (...) {
+        return 0;
+    }
+}
+
+}  // namespace
+
+int32_t memfabric_bind_acl_device() {
+    int32_t device = -1;
+    if (aclrtGetDevice(&device) == ACL_ERROR_NONE && device >= 0) {
+        return device;
+    }
+    const int32_t target = memfabric_default_device_id();
+    if (aclrtSetDevice(target) != ACL_ERROR_NONE) {
+        LOG(WARNING) << "aclrtSetDevice(" << target
+                     << ") failed while bootstrapping MemFabric ACL context: "
+                     << aclGetRecentErrMsg();
+        return -1;
+    }
+    device = -1;
+    if (aclrtGetDevice(&device) != ACL_ERROR_NONE || device < 0) {
+        LOG(WARNING) << "aclrtGetDevice failed after aclrtSetDevice(" << target
+                     << ")";
+        return -1;
+    }
+    LOG(INFO) << "MemFabric: bootstrapped ACL context on device " << device;
+    return device;
+}
+
 void* memfabric_allocate_memory(size_t total_size,
                                 const std::string& protocol) {
     void* buffer = nullptr;
+    const int32_t bound_device = memfabric_bind_acl_device();
     if (memfabric_use_fabric_mem(protocol)) {
-        int32_t device = -1;
-        auto ret = aclrtGetDevice(&device);
-        if (ret != ACL_ERROR_NONE || device < 0 || device > UINT16_MAX) {
+        int32_t device = bound_device;
+        if (device < 0 || device > UINT16_MAX) {
             LOG(ERROR) << "aclrtGetDevice failed for shared Host allocation, "
-                       << "ret=" << ret << " device=" << device;
+                       << "device=" << device;
             return nullptr;
         }
-        ret = tent::MemFabricUnderApi::SmemMemAlloc(
+        auto ret = tent::MemFabricUnderApi::SmemMemAlloc(
             static_cast<uint16_t>(device), total_size, 0, &buffer);
         if (ret != 0 || !buffer) {
             LOG(ERROR) << "smem_mem_alloc failed, ret=" << ret

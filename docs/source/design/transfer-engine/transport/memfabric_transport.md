@@ -202,6 +202,15 @@ timeout is not proof that buffers and batches are safe to reclaim.
 
 4. **Log level**: MemFabric Transport follows TENT's `log_level` configuration; no separate environment variable is needed.
 
+5. **ACL device bootstrap for standalone binaries**: In a MemFabric-only build
+   there is no `ascend_direct` `ContextManager` to initialize ACL. Python hosts
+   normally bind a device through `torch_npu`, but standalone CLI binaries such
+   as `mooncake_client` do not. Before allocating/registering memory or creating
+   a transport, TENT calls `memfabric_bind_acl_device()`: it reuses the current
+   ACL device if one is already bound, otherwise it calls `aclrtSetDevice()` with
+   `MC_MEMFABRIC_DEVICE_ID` if set, else the first entry of
+   `ASCEND_RT_VISIBLE_DEVICES`, else device `0`.
+
 ## Troubleshooting
 
 ### `DeviceNotFound: libmf_smem.so unavailable`
@@ -222,6 +231,19 @@ export LD_LIBRARY_PATH=$SITE_PKG/memfabric_hybrid/lib:$LD_LIBRARY_PATH
 **Solution**: Set the `MF_PROTOCOL` environment variable:
 ```bash
 export MF_PROTOCOL=device_rdma
+```
+
+### `aclrtGetDevice` / `aclrtMallocHost` fails with error 107002
+
+**Cause**: The standalone process has not initialized an ACL context and
+`memfabric_bind_acl_device()` could not bind a device (for example the requested
+logical device does not exist in `ASCEND_RT_VISIBLE_DEVICES`).
+
+**Solution**: Expose the target NPU in `ASCEND_RT_VISIBLE_DEVICES` and select
+the logical device with `MC_MEMFABRIC_DEVICE_ID`:
+```bash
+export ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7
+export MC_MEMFABRIC_DEVICE_ID=2
 ```
 
 ### `mmap failed, errno=12 (Cannot allocate memory)`
